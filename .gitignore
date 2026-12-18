@@ -1,0 +1,6 @@
+extracted/
+tmp/
+.cache/
+__pycache__/
+*.pyc
+node_modules/

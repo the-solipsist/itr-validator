@@ -1,0 +1,43 @@
+name: Verify ITDe-Filing Extraction
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      ay:
+        description: Assessment Year (e.g. 2026)
+        required: false
+        default: "2026"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install p7zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y p7zip-full
+
+      - name: Download and extract latest ITDe-Filing bundle
+        run: node scripts/update.mjs --force --ay "${{ inputs.ay || '2026' }}"
+
+      - name: Verify syntax and manifest
+        run: |
+          for f in extracted/*.js; do
+            node --check "$f"
+          done
+          cat extracted/manifest.json

@@ -1,0 +1,20 @@
+{
+  "name": "itr-validator",
+  "version": "0.1.0",
+  "description": "Zero-dependency Node.js CLI and library running CBDT's extracted ITDe-Filing validation engine for Indian ITR-1 to ITR-4.",
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "itr-validate": "./bin/itr-validate.mjs"
+  },
+  "exports": {
+    ".": "./src/validate.mjs"
+  },
+  "scripts": {
+    "update": "node scripts/update.mjs",
+    "update:check": "node scripts/update.mjs --check"
+  }
+}
