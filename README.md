@@ -1,6 +1,6 @@
 # itr-validator
 
-Zero-dependency Node.js CLI and library that runs the official Income Tax Department (`ITDe-Filing`) client-side validation rules engine for **ITR-1, ITR-2, ITR-3, and ITR-4** (AY 2026–27) without Chromium, Playwright, or Excel.
+Zero-dependency Node.js CLI and library that runs the official Income Tax Department (`ITDe-Filing`) client-side validation rules engine for **ITR-1, ITR-2, ITR-3, and ITR-4** (AY 2026–27) without Chromium, Playwright, or Excel — plus optional offline cross-checks against portal prefill, Form 26AS, decrypted AIS/TIS, GSTR-1/3B, Draft-04 CBDT schemas, and prior/original returns.
 
 ## Quick Start
 
@@ -10,6 +10,7 @@ Requires **Node.js >= 20** (no `npm install` needed), plus **Python 3** and `7z`
 npm run update                      # downloads ITDe-Filing-2026 from incometax.gov.in and populates extracted/
 ./bin/itr-validate.mjs return.json --redact
 node bin/itr-validate.mjs return.json --form ITR3 --json --quiet
+npm test
 ```
 
 Or run the `itr-validate` binary directly if linked (`npm link`).
@@ -21,23 +22,64 @@ Or run the `itr-validate` binary directly if linked (`npm link`).
 | `--form <ITR1..ITR7>` | Override auto-detected form (`ITR.<FORM>`) |
 | `--ay <YYYY>` | Override auto-detected AssessmentYear |
 | `--extracted-dir <dir>` | Path to extracted JS directory (default: `./extracted`) |
-| `--redact` | Mask PAN, TAN, Aadhaar, and rupee/ID numbers in output |
-| `--json` | Emit structured JSON (`{ form, assessment_year, utility_version, duration_ms, error_count, errors }`) |
-| `--quiet` | Print only the summary line (or JSON) |
+| `--skip-engine` | Skip the `ITDe-Filing` rules engine and run only optional checks |
+| `--redact` | Mask PAN, TAN, GSTIN, IFSC, Aadhaar, email, dates, and amounts in output |
+| `--json` | Emit structured JSON (`{ form, assessment_year, utility_version, duration_ms, error_count, errors, check_counts?, checks?, total_error_count? }`) |
+| `--quiet` | Print only summary line(s) (or JSON) |
 | `--debug` | Print stack traces and underlying JS console messages |
 | `-h, --help` | Print usage and exit |
 
-**Exit codes:** `0` = passed (`0` errors), `1` = validation errors found, `2` = runtime/input error.
+### Optional Online / CPC Cross-Checks
+
+| Flag | Description |
+|---|---|
+| `--prefill <file>` | Cross-check PAN, DOB, base64 Aadhaar, bank IFSC/refund accounts, TDS by TAN, and SFT/interest figures vs portal prefill JSON |
+| `--26as <file>` | Cross-check TDS (`Part-I`), 194IA/IB/M/S (`Part-IV`), TCS (`Part-VI`), refund interest (`Part-VII`), and legacy `Part-C` challans vs TRACES `^`-delimited 26AS text |
+| `--ais <file>` | Cross-check savings/FD/dividend/refund interest, securities CG presence, TDS/TCS, GST turnover, and `paymentOfTaxes` challans vs decrypted AIS JSON |
+| `--tis <file>` | Cross-check derived/confirmed income & GST category totals vs TIS JSON |
+| `--gst <path>` | Auto-detect GSTR-1 / GSTR-3B JSON file or directory (skipping `*errorreport*` / `*_r2b*`) and tie out `ScheduleGST` + gross receipts (repeatable) |
+| `--gstr1 <path>` | Explicit GSTR-1 JSON file or directory (`b2b`, `b2cl`, `b2cs`, `exp`, `cdnr`/`cdnur` credit/debit notes, `nil`, `hsn` fallback; repeatable) |
+| `--gstr3b <path>` | Explicit GSTR-3B JSON file or directory (`sup_details` outward supplies; repeatable) |
+| `--prev-itr <file>` | Check `ScheduleCFL`, `ScheduleAMTC`, brought-forward TDS/TCS, `ScheduleFA`, and `Form10IEA` continuity vs prior AY return |
+| `--orig-itr <file>` | Check PAN, AY, `ReceiptNo`, and `OrigRetFiledDate` for revised/updated returns (`ReturnFileSec` 17/21) |
+| `--schema <file>` | Validate structural compliance against CBDT JSON Schema Draft-04 (e.g. `ITR-4_2026_Main_V1.1.json`) |
+| `--companion-forms` | Warn if schedules claim relief/deductions requiring Form 67, 10E, 10-IEA, 3CA/3CB-3CD, 3CEB, 29C, 56F, 10CCB, or 10DA |
+| `--forms-dir <dir>` | Directory of filed companion form PDFs/JSONs to confirm against triggers (implies `--companion-forms`) |
+| `--diff-computed` | Compare input JSON totals against post-formula `ITDe-Filing` calculation (`PartB-TI`, `PartB_TTI`, `IntrstPay`, `RefundDue`, etc.) |
+| `--fail-on-warnings` | Exit `1` if optional cross-checks produce any warning |
+
+Example multi-source run:
+
+```bash
+./bin/itr-validate.mjs return.json \
+  --prefill prefill.json \
+  --26as form26as.txt \
+  --ais ais_decrypted.json \
+  --tis tis.json \
+  --gst gst_dir/ \
+  --prev-itr prev_return.json \
+  --schema ITR-3_2026_Main_V1.1.json \
+  --companion-forms --diff-computed --redact
+```
+
+**Exit codes:** `0` = passed (`0` errors, and `0` warnings if `--fail-on-warnings`), `1` = validation or cross-check errors found, `2` = runtime/input error.
 
 ## Programmatic Usage
 
 ```js
 import fs from "node:fs";
 import { validateITR } from "./src/validate.mjs";
+import { runOptionalChecks } from "./src/checks/index.mjs";
 
 const doc = JSON.parse(fs.readFileSync("return.json", "utf8"));
-const result = validateITR(doc, { form: "ITR3" });
-console.log(result.errors);
+const result = validateITR(doc, { form: "ITR3", includeComputed: true });
+const cross = runOptionalChecks(doc, {
+  form: result.form,
+  ay: result.ay,
+  computedDoc: result.computedDoc,
+  options: { prefillPath: "prefill.json", companionForms: true },
+});
+console.log(result.errors, cross.findings);
 ```
 
 ## How Extraction & Auto-Update Work
@@ -51,15 +93,16 @@ CBDT's `ITDe-Filing-2026` macOS release ships as an unpacked 64-bit Mach-O Wails
 ## Layout
 
 * `bin/itr-validate.mjs` — CLI entrypoint
-* `src/` — Zero-dependency ESM loader (`loader.mjs`), DOM/Angular/i18n shims (`shims.mjs`), and `validateITR()` (`validate.mjs`)
+* `src/` — Zero-dependency ESM loader (`loader.mjs`), DOM/Angular/i18n shims (`shims.mjs`), `validateITR()` (`validate.mjs`), and optional offline cross-checks (`checks/`)
 * `scripts/` — `extract.py` and `update.mjs`
+* `tests/` — Synthetic unit & CLI tests (`npm test` via `node --test`)
 * `extracted/` *(gitignored, populated by `npm run update`)* — `core.js`, `lookups.js`, `itr1.js`–`itr4.js`, `i18n/*.json`, and `manifest.json`
 
 ## Limitations & Notes
 
-* **UI wizard rules vs. upload schema:** `InternalValidationComponent` (`validateJSON`) enforces interactive **UI wizard** `changeValidation` rules, which can be slightly stricter than the e-filing portal's JSON upload validator (e.g., unrounded `parseFloat(val) < 0.06 * gross` for 44AD vs. Excel VBA integer floor, requiring explicit `"Y"`/`"N"` radio flags for optional Seventh Proviso sub-clauses, and requiring `OthSrcOthNatOfInc` detail text on `"OTH"` other-income rows).
+* **UI wizard rules vs. upload schema:** `InternalValidationComponent` (`validateJSON`) enforces interactive **UI wizard** `changeValidation` rules, which can be slightly stricter than the e-filing portal's JSON upload validator. Known wizard-only strictness patterns (unrounded `0.06 * gross` float check on 44AD, omitted optional Seventh Proviso radio flags, `"OTH"` row description text) are tagged `[UI wizard strictness]` without being hidden.
 * **Schedule selection:** Importing a raw JSON enables the utility's default schedule set; any error whose top-level path key is absent from `ITR.<FORM>` (e.g., `parta_oi` when `PARTA_OI` is not in the JSON) is tagged `[schedule absent from input JSON]` rather than hidden.
-* **Portal-only rules:** This runs client-side `InternalValidationComponent` (`validateJSON`). Server-side `UploadLevelValidationComponent` checks (PAN DB, filing history, 26AS/AIS cross-checks) still run only on the e-filing portal.
+* **Checks that still require the live portal:** Live PAN–Aadhaar linkage & e-KYC status, live bank account pre-validation / EVC eligibility, live UDIN / CA verification of audit forms, duplicate return / DIN / prior intimation order lookup, TRACES revisions filed after your downloaded 26AS/AIS snapshot, and DSC signature verification cannot be performed offline.
 * **No signing / secrets:** `CommonFunctionService`, HMAC signing keys, and iteration counts are intentionally omitted from `extracted/`.
 
 ## License

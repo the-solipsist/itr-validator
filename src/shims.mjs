@@ -336,9 +336,14 @@ export function createModuleGlobals(translateService) {
 
 export function redact(text) {
   return String(text)
+    .replace(/\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/g, "<GSTIN>")
+    .replace(/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g, "<EMAIL>")
     .replace(/\b[A-Z]{5}[0-9]{4}[A-Z]\b/g, "<PAN>")
     .replace(/\b[A-Z]{4}[0-9]{5}[A-Z]\b/g, "<TAN>")
+    .replace(/\b[A-Z]{4}0[A-Z0-9]{6}\b/g, "<IFSC>")
     .replace(/\b\d{12}\b/g, "<AADHAAR>")
-    .replace(/(?:₹|Rs\.?\s*)[\d,]+(?:\.\d+)?/g, "<AMT>")
+    .replace(/\b(?:19|20)\d{2}-\d{2}-\d{2}\b/g, "<DATE>")
+    .replace(/(?:₹|Rs\.?\s*)-?[\d,]+(?:\.\d+)?/g, "<AMT>")
+    .replace(/-?\b\d{1,3}(?:,\d{2,3})+(?:\.\d+)?\b/g, "<AMT>")
     .replace(/\b\d{5,}\b/g, "<NUM>");
 }

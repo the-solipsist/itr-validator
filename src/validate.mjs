@@ -63,6 +63,60 @@ function isScheduleAbsent(errPath, presentKeysLower) {
   return true;
 }
 
+function detectUiStrictness(errItem, doc, form) {
+  const body = doc?.ITR?.[form];
+  if (!body || typeof body !== "object") return false;
+  const field = String(errItem?.fieldName ?? "").toLowerCase();
+  const pathStr = String(errItem?.path ?? "").toLowerCase();
+  const msg = String(errItem?.err ?? "").toLowerCase();
+
+  // 1. ITR-4 44AD unrounded 0.06 * gross float comparison vs Excel VBA integer floor
+  if (
+    field.includes("44ad") ||
+    pathStr.includes("schedulebp") ||
+    msg.includes("6%") ||
+    msg.includes("presumptive")
+  ) {
+    const p44 = body.ScheduleBP?.PersumptiveInc44AD;
+    if (p44 && typeof p44 === "object") {
+      const grossBank = Number(p44.GrsTrnOverBank ?? 0);
+      const decl6 = Number(p44.PersumptiveInc44AD6Per ?? 0);
+      if (grossBank > 0 && Math.floor(grossBank * 0.06) === decl6 && decl6 < grossBank * 0.06) {
+        return true;
+      }
+    }
+  }
+
+  // 2. Optional Seventh Proviso sub-clause Y/N flags omitted when SeventhProvisio139 == "Y"
+  const fsObj = body.FilingStatus || body.PartA_GEN1?.FilingStatus;
+  if (
+    String(fsObj?.SeventhProvisio139 || "").toUpperCase() === "Y" &&
+    (pathStr.includes("filing") || pathStr.includes("parta_gen") || msg.includes("proviso") || msg.includes("139"))
+  ) {
+    const optFlags = [
+      "DepAmtAggAmtExcd1CrPrYrFlg",
+      "IncrExpAggAmt2LkTrvFrgnCntryFlg",
+      "IncrExpAggAmt1LkElctrctyPrYrFlg",
+    ];
+    if (optFlags.some((k) => !(k in (fsObj || {})))) {
+      return true;
+    }
+  }
+
+  // 3. "OTH" other-income row missing OthSrcOthNatOfInc detail text in UI wizard
+  const others =
+    body.IncomeDeductions?.OthersInc?.OthersIncDtlsOthSrc ??
+    body.ITR1_IncomeDeductions?.OthersInc?.OthersIncDtlsOthSrc ??
+    [];
+  if (Array.isArray(others) && (msg.includes("other") || pathStr.includes("income") || field.includes("nature"))) {
+    if (others.some((r) => String(r?.OthSrcNatureDesc || "").toUpperCase() === "OTH" && !String(r?.OthSrcOthNatOfInc || "").trim())) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function validateITR(doc, options = {}) {
   const startMs = performance.now();
   const extractedDir = path.resolve(options.extractedDir || DEFAULT_EXTRACTED_DIR);
@@ -125,17 +179,30 @@ export function validateITR(doc, options = {}) {
   mapService.modifyInternalJSON(form);
   const rawErrors = mapService.validateJSON(form) || [];
 
+  let computedDoc = null;
+  if (options.includeComputed) {
+    try {
+      if (jsonService.internalJson && typeof jsonService.internalJson === "object") {
+        computedDoc = JSON.parse(JSON.stringify(jsonService.internalJson));
+      }
+    } catch {
+      computedDoc = null;
+    }
+  }
+
   const presentKeysLower = new Set(Object.keys(doc.ITR[form]).map((k) => k.toLowerCase()));
   const errors = rawErrors.map((e) => {
     const fieldName = String(e?.fieldName ?? "");
     const errPath = String(e?.path ?? "");
     const errMsg = String(e?.err ?? "");
-    return {
+    const item = {
       fieldName,
       path: errPath,
       err: errMsg,
       schedule_absent: isScheduleAbsent(errPath, presentKeysLower),
     };
+    item.ui_strictness = detectUiStrictness(item, doc, form);
+    return item;
   });
 
   const manifest = readManifest(extractedDir);
@@ -145,5 +212,6 @@ export function validateITR(doc, options = {}) {
     utilityVersion: manifest?.version || "unknown",
     durationMs: Math.round(performance.now() - startMs),
     errors,
+    ...(options.includeComputed ? { computedDoc } : {}),
   };
 }

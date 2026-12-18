@@ -11,9 +11,11 @@
     "itr-validate": "./bin/itr-validate.mjs"
   },
   "exports": {
-    ".": "./src/validate.mjs"
+    ".": "./src/validate.mjs",
+    "./checks": "./src/checks/index.mjs"
   },
   "scripts": {
+    "test": "node --test tests/*.test.mjs",
     "update": "node scripts/update.mjs",
     "update:check": "node scripts/update.mjs --check"
   }
