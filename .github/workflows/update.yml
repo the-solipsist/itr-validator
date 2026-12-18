@@ -35,9 +35,14 @@ jobs:
       - name: Download and extract latest ITDe-Filing bundle
         run: node scripts/update.mjs --force --ay "${{ inputs.ay || '2026' }}"
 
-      - name: Verify syntax and manifest
+      - name: Verify syntax, schemas, and tests
         run: |
           for f in extracted/*.js; do
             node --check "$f"
           done
+          for s in extracted/schemas/*.json; do
+            node -e "JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8'))" "$s"
+          done
           cat extracted/manifest.json
+          cat extracted/schemas/manifest.json
+          npm test

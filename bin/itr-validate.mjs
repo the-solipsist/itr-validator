@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { runOptionalChecks } from "../src/checks/index.mjs";
+import { ensureSchemaForForm, ensureUtilityBundle } from "../src/downloader.mjs";
 import { redact } from "../src/shims.mjs";
 import { DEFAULT_EXTRACTED_DIR, detectFormAndAy, validateITR } from "../src/validate.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function printHelp() {
   console.log(`Usage: itr-validate [options] <json_path>
@@ -21,6 +25,7 @@ Options:
   --ay <YYYY>               Override auto-detected AssessmentYear (default: from Form_ITR*)
   --extracted-dir <dir>     Path to extracted JS bundle directory (default: ${DEFAULT_EXTRACTED_DIR})
   --skip-engine             Skip the extracted ITDe-Filing rules engine (run only optional checks)
+  --offline                 Disable automatic download of missing ITDe-Filing bundles and CBDT schemas
   --redact                  Mask PAN, TAN, GSTIN, IFSC, Aadhaar, email, dates, and amounts in output
   --json                    Emit JSON result to stdout
   --quiet                   Print summary or JSON only (suppress per-error lines)
@@ -37,7 +42,8 @@ Optional Cross-Checks & Structural Checks:
   --gstr3b <path>           Cross-check against GSTR-3B JSON file or directory (repeatable)
   --prev-itr <file>         Verify ScheduleCFL/AMTC/b-f TDS/ScheduleFA/10-IEA continuity vs prior AY ITR
   --orig-itr <file>         Verify ReceiptNo/OrigRetFiledDate & PAN/AY for revised returns (u/s 139(5))
-  --schema <file>           Validate against CBDT JSON Schema Draft-04 file (e.g. ITR-4_2026_Main_V1.1.json)
+  --check-schema            Validate against CBDT JSON Schema Draft-04 (auto-downloads & caches if absent)
+  --schema <file|auto>      Validate against a local Draft-04 JSON Schema path, or 'auto' to auto-download
   --companion-forms         Warn when schedules require Form 67 / 10E / 10-IEA / 3CB-3CD / 29C / 56F / etc.
   --forms-dir <dir>         Directory of filed companion form PDFs/JSONs (implies --companion-forms)
   --diff-computed           Compare input JSON totals against post-formula utility computation
@@ -49,11 +55,11 @@ Exit codes:
   2  Runtime / input error
 
 Examples:
-  itr-validate return.json --redact
+  itr-validate return.json --check-schema --redact
   itr-validate return.json --prefill prefill.json --ais ais_decrypted.json --tis tis.json --redact
   itr-validate return.json --26as form26as.txt --gstr1 gst_dir/ --prev-itr prev_return.json --redact
-  itr-validate return.json --schema ITR-4_2026_Main_V1.1.json --skip-engine --companion-forms --json
-  node bin/itr-validate.mjs return.json --diff-computed --redact`);
+  itr-validate return.json --check-schema --skip-engine --companion-forms --json
+  node bin/itr-validate.mjs return.json --schema auto --offline --diff-computed --redact`);
 }
 
 function hasAnyOptionalChecks(values) {
@@ -67,6 +73,7 @@ function hasAnyOptionalChecks(values) {
       (values.gstr3b && values.gstr3b.length > 0) ||
       values["prev-itr"] ||
       values["orig-itr"] ||
+      values["check-schema"] ||
       values.schema ||
       values["companion-forms"] ||
       values["forms-dir"] ||
@@ -74,7 +81,7 @@ function hasAnyOptionalChecks(values) {
   );
 }
 
-function main() {
+async function main() {
   let parsed;
   try {
     parsed = parseArgs({
@@ -84,6 +91,7 @@ function main() {
         ay: { type: "string" },
         "extracted-dir": { type: "string" },
         "skip-engine": { type: "boolean", default: false },
+        offline: { type: "boolean", default: false },
         prefill: { type: "string" },
         "26as": { type: "string" },
         ais: { type: "string" },
@@ -93,6 +101,7 @@ function main() {
         gstr3b: { type: "string", multiple: true },
         "prev-itr": { type: "string" },
         "orig-itr": { type: "string" },
+        "check-schema": { type: "boolean", default: false },
         schema: { type: "string" },
         "companion-forms": { type: "boolean", default: false },
         "forms-dir": { type: "string" },
@@ -121,13 +130,16 @@ function main() {
   }
 
   const jsonPath = path.resolve(positionals[0]);
+  const extractedDir = path.resolve(values["extracted-dir"] || DEFAULT_EXTRACTED_DIR);
+  const updateScriptPath = path.resolve(__dirname, "..", "scripts", "update.mjs");
+
   try {
     const startAll = performance.now();
     const doc = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+    const meta = detectFormAndAy(doc, { form: values.form, ay: values.ay });
 
     let result;
     if (values["skip-engine"]) {
-      const meta = detectFormAndAy(doc, { form: values.form, ay: values.ay });
       result = {
         form: meta.form,
         ay: meta.ay,
@@ -137,8 +149,16 @@ function main() {
         computedDoc: null,
       };
     } else {
+      ensureUtilityBundle({
+        extractedDir,
+        ay: meta.ay,
+        form: meta.form,
+        offline: Boolean(values.offline),
+        updateScriptPath,
+        log: console.error,
+      });
       result = validateITR(doc, {
-        extractedDir: values["extracted-dir"],
+        extractedDir,
         form: values.form,
         ay: values.ay,
         debug: values.debug,
@@ -153,6 +173,21 @@ function main() {
       schedule_absent: item.schedule_absent,
       ui_strictness: Boolean(item.ui_strictness),
     }));
+
+    const wantAutoSchema =
+      Boolean(values["check-schema"]) || String(values.schema || "").trim().toLowerCase() === "auto";
+    let resolvedSchemaPath = null;
+    if (wantAutoSchema) {
+      resolvedSchemaPath = await ensureSchemaForForm({
+        extractedDir,
+        ay: result.ay,
+        form: result.form,
+        offline: Boolean(values.offline),
+        log: console.error,
+      });
+    } else if (values.schema) {
+      resolvedSchemaPath = path.resolve(values.schema);
+    }
 
     const anyChecks = hasAnyOptionalChecks(values);
     let checkCounts = { error: 0, warning: 0, info: 0 };
@@ -172,7 +207,7 @@ function main() {
           gstr3bPaths: (values.gstr3b || []).map((p) => path.resolve(p)),
           prevItrPath: values["prev-itr"] ? path.resolve(values["prev-itr"]) : null,
           origItrPath: values["orig-itr"] ? path.resolve(values["orig-itr"]) : null,
-          schemaPath: values.schema ? path.resolve(values.schema) : null,
+          schemaPath: resolvedSchemaPath,
           companionForms: Boolean(values["companion-forms"]),
           formsDir: values["forms-dir"] ? path.resolve(values["forms-dir"]) : null,
           diffComputed: Boolean(values["diff-computed"]),
@@ -247,4 +282,6 @@ function main() {
   }
 }
 
-process.exitCode = main();
+main().then((code) => {
+  process.exitCode = code;
+});

@@ -12,11 +12,13 @@
   },
   "exports": {
     ".": "./src/validate.mjs",
-    "./checks": "./src/checks/index.mjs"
+    "./checks": "./src/checks/index.mjs",
+    "./downloader": "./src/downloader.mjs"
   },
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "update": "node scripts/update.mjs",
-    "update:check": "node scripts/update.mjs --check"
+    "update:check": "node scripts/update.mjs --check",
+    "update:schemas": "node scripts/update.mjs --schemas-only"
   }
 }

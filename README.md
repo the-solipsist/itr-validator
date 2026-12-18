@@ -7,11 +7,14 @@ Zero-dependency Node.js CLI and library that runs the official Income Tax Depart
 Requires **Node.js >= 20** (no `npm install` needed), plus **Python 3** and `7z` (`p7zip-full`) for the one-time local bundle extraction (`extracted/` is `.gitignore`d):
 
 ```bash
-npm run update                      # downloads ITDe-Filing-2026 from incometax.gov.in and populates extracted/
-./bin/itr-validate.mjs return.json --redact
+npm run update                      # downloads ITDe-Filing-2026 + CBDT JSON Schemas into extracted/
+npm run update:schemas              # downloads only CBDT JSON Schemas (no Python or 7z required)
+./bin/itr-validate.mjs return.json --check-schema --redact
 node bin/itr-validate.mjs return.json --form ITR3 --json --quiet
 npm test
 ```
+
+If `extracted/` (or a form's cached JSON schema for `--check-schema` / `--schema auto`) is not present yet, `itr-validate` automatically downloads it from `incometax.gov.in` on first use unless `--offline` is passed.
 
 Or run the `itr-validate` binary directly if linked (`npm link`).
 
@@ -23,6 +26,7 @@ Or run the `itr-validate` binary directly if linked (`npm link`).
 | `--ay <YYYY>` | Override auto-detected AssessmentYear |
 | `--extracted-dir <dir>` | Path to extracted JS directory (default: `./extracted`) |
 | `--skip-engine` | Skip the `ITDe-Filing` rules engine and run only optional checks |
+| `--offline` | Disable automatic download of missing `ITDe-Filing` bundles and CBDT schemas |
 | `--redact` | Mask PAN, TAN, GSTIN, IFSC, Aadhaar, email, dates, and amounts in output |
 | `--json` | Emit structured JSON (`{ form, assessment_year, utility_version, duration_ms, error_count, errors, check_counts?, checks?, total_error_count? }`) |
 | `--quiet` | Print only summary line(s) (or JSON) |
@@ -42,7 +46,8 @@ Or run the `itr-validate` binary directly if linked (`npm link`).
 | `--gstr3b <path>` | Explicit GSTR-3B JSON file or directory (`sup_details` outward supplies; repeatable) |
 | `--prev-itr <file>` | Check `ScheduleCFL`, `ScheduleAMTC`, brought-forward TDS/TCS, `ScheduleFA`, and `Form10IEA` continuity vs prior AY return |
 | `--orig-itr <file>` | Check PAN, AY, `ReceiptNo`, and `OrigRetFiledDate` for revised/updated returns (`ReturnFileSec` 17/21) |
-| `--schema <file>` | Validate structural compliance against CBDT JSON Schema Draft-04 (e.g. `ITR-4_2026_Main_V1.1.json`) |
+| `--check-schema` | Validate against CBDT JSON Schema Draft-04 (auto-downloads and caches under `extracted/schemas/` if missing) |
+| `--schema <file\|auto>` | Validate against a local CBDT Draft-04 schema path, or `auto` to auto-download & cache |
 | `--companion-forms` | Warn if schedules claim relief/deductions requiring Form 67, 10E, 10-IEA, 3CA/3CB-3CD, 3CEB, 29C, 56F, 10CCB, or 10DA |
 | `--forms-dir <dir>` | Directory of filed companion form PDFs/JSONs to confirm against triggers (implies `--companion-forms`) |
 | `--diff-computed` | Compare input JSON totals against post-formula `ITDe-Filing` calculation (`PartB-TI`, `PartB_TTI`, `IntrstPay`, `RefundDue`, etc.) |
@@ -58,7 +63,7 @@ Example multi-source run:
   --tis tis.json \
   --gst gst_dir/ \
   --prev-itr prev_return.json \
-  --schema ITR-3_2026_Main_V1.1.json \
+  --check-schema \
   --companion-forms --diff-computed --redact
 ```
 
@@ -87,16 +92,16 @@ console.log(result.errors, cross.findings);
 CBDT's `ITDe-Filing-2026` macOS release ships as an unpacked 64-bit Mach-O Wails binary (`Go + Angular 19`). All validation rules live in `JSONService`, `MapService`, `RootService`, the lookup tables (`pinToState`, `countries`, `ifsc`, `trDTAA`, `isin`), and the per-form `staticMap*` / `jTree*` / `ChangeMap*Service` closures — not in Go.
 
 * **[`scripts/extract.py`](scripts/extract.py)** (Python 3 stdlib + `7z`) — Unpacks the Go `embed.FS` assets from either a `.dmg_.zip` / `.dmg` (`--input`) or an already-extracted `itr-offline` directory (`--dist-dir`), slices only the validation classes + lookup tables (excluding signing/digest code and all HMAC keys/iteration numbers — `_RootService.iteration = 0`, `_RootService.key = ""`), copies English i18n JSONs, verifies syntax with `node --check`, and writes `extracted/manifest.json`.
-* **[`scripts/update.mjs`](scripts/update.mjs)** (`npm run update` / `npm run update:check`) — Scrapes the ITD downloads page for newer `ITDe-Filing-<AY>-<ver>.dmg_.zip` releases (supports `--suite 1-4` as well as `--suite 5|6|7`), compares against `extracted/manifest.json`, downloads updates, and re-runs `scripts/extract.py`.
-* **[`.github/workflows/update.yml`](.github/workflows/update.yml)** — Weekly GitHub Actions smoke check that downloads the latest ITD release, extracts `extracted/`, and verifies every JS bundle passes `node --check` so upstream CBDT layout changes are caught immediately.
+* **[`scripts/update.mjs`](scripts/update.mjs)** & **[`src/downloader.mjs`](src/downloader.mjs)** (`npm run update` / `npm run update:check` / `npm run update:schemas`) — Scrapes the ITD downloads page for newer `ITDe-Filing-<AY>-<ver>.dmg_.zip` releases (supports `--suite 1-4` as well as `--suite 5|6|7`) and CBDT official JSON Schema Draft-04 files (`ITR-<N>_<AY>_Main_V*.json`), compares against `extracted/manifest.json` and `extracted/schemas/manifest.json`, downloads updates atomically, and re-runs `scripts/extract.py`.
+* **[`.github/workflows/update.yml`](.github/workflows/update.yml)** — Weekly GitHub Actions smoke check that downloads the latest ITD release + JSON schemas, extracts `extracted/`, verifies every JS bundle and schema, and runs `npm test`.
 
 ## Layout
 
 * `bin/itr-validate.mjs` — CLI entrypoint
-* `src/` — Zero-dependency ESM loader (`loader.mjs`), DOM/Angular/i18n shims (`shims.mjs`), `validateITR()` (`validate.mjs`), and optional offline cross-checks (`checks/`)
+* `src/` — Zero-dependency ESM loader (`loader.mjs`), DOM/Angular/i18n shims (`shims.mjs`), `validateITR()` (`validate.mjs`), auto-downloader/cache (`downloader.mjs`), and optional offline cross-checks (`checks/`)
 * `scripts/` — `extract.py` and `update.mjs`
 * `tests/` — Synthetic unit & CLI tests (`npm test` via `node --test`)
-* `extracted/` *(gitignored, populated by `npm run update`)* — `core.js`, `lookups.js`, `itr1.js`–`itr4.js`, `i18n/*.json`, and `manifest.json`
+* `extracted/` *(gitignored, populated automatically or via `npm run update`)* — `core.js`, `lookups.js`, `itr1.js`–`itr4.js`, `i18n/*.json`, `manifest.json`, and `schemas/` (`ITR1_2026.json`–`ITR4_2026.json`, `manifest.json`)
 
 ## Limitations & Notes
 
